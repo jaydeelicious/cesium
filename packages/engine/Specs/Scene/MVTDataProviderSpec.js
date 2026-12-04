@@ -3,6 +3,7 @@ import {
   Math as CesiumMath,
   Rectangle,
   Resource,
+  TaskProcessor,
   WebMercatorTilingScheme,
 } from "../../index.js";
 import Cesium3DTilesTester from "../../../../Specs/Cesium3DTilesTester.js";
@@ -66,6 +67,8 @@ describe(
 
     beforeAll(function () {
       scene = createScene();
+      // One decoding worker is enough for these specs and starts up faster than a pool.
+      MVTDataProvider._maximumDecodingConcurrency = 1;
     });
 
     afterAll(function () {
@@ -106,6 +109,58 @@ describe(
       expect(provider.featureLayers.getByName("roads").length).toBe(1);
       expect(provider.featureLayers.getByName("water").length).toBe(1);
       expect(provider.featureLayers.getByName("empty")).toEqual([]);
+    });
+
+    it("decodes tiles in a web worker", async function () {
+      const provider = await MVTDataProvider.fromUrl(
+        "http://example.invalid/{z}/{x}/{y}.mvt",
+        { minZoom: 0, maxZoom: 0 },
+      );
+      provider.tileset.maximumScreenSpaceError = 0.0;
+      const tile = encodeTile([encodePointLayer("roads", 1)]);
+      spyOn(Resource._Implementations, "loadWithXhr").and.callFake(
+        function (url, responseType, method, data, headers, deferred) {
+          deferred.resolve(tile);
+        },
+      );
+      const scheduleTask = spyOn(
+        TaskProcessor.prototype,
+        "scheduleTask",
+      ).and.callThrough();
+
+      scene.primitives.add(provider);
+      await Cesium3DTilesTester.waitForTilesLoaded(scene, provider.tileset);
+
+      expect(scheduleTask).toHaveBeenCalledTimes(1);
+      const [parameters, transferableObjects] =
+        scheduleTask.calls.mostRecent().args;
+      expect(parameters.tileCoordinates).toEqual({
+        tileZ: 0,
+        tileX: 0,
+        tileY: 0,
+      });
+      expect(transferableObjects).toEqual([tile]);
+      expect(provider.featureLayers.getByName("roads").length).toBe(1);
+    });
+
+    it("loads a tile without features as empty content", async function () {
+      const provider = await MVTDataProvider.fromUrl(
+        "http://example.invalid/{z}/{x}/{y}.mvt",
+        { minZoom: 0, maxZoom: 0 },
+      );
+      provider.tileset.maximumScreenSpaceError = 0.0;
+      const tile = encodeTile([encodePointLayer("empty", 0)]);
+      spyOn(Resource._Implementations, "loadWithXhr").and.callFake(
+        function (url, responseType, method, data, headers, deferred) {
+          deferred.resolve(tile);
+        },
+      );
+
+      scene.primitives.add(provider);
+      await Cesium3DTilesTester.waitForTilesLoaded(scene, provider.tileset);
+
+      expect(provider.featureLayers.length).toBe(0);
+      expect(provider.tileset.tilesLoaded).toBe(true);
     });
   },
   "WebGL",

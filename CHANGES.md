@@ -7,6 +7,7 @@
 #### Fixes :wrench:
 
 - Fixed 3D Tiles replacement refinement so that empty tiles no longer block a parent tile from refining. This was previously limited to vector tilesets. [#12683](https://github.com/CesiumGS/cesium/issues/12683)
+- `MVTDataProvider` now decodes tiles and builds their glTF in Web Workers, so loading many tiles at once no longer freezes the page. [#13556](https://github.com/CesiumGS/cesium/issues/13556)
 
 ## 1.148.1 - 2026-12-02
 

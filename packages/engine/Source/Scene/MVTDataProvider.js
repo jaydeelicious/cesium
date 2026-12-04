@@ -1,12 +1,12 @@
 // @ts-check
 
 import { RuntimeError, defined, oneTimeWarning } from "@cesium/core";
+import FeatureDetection from "../Core/FeatureDetection.js";
+import TaskProcessor from "../Core/TaskProcessor.js";
 import Axis from "./Axis.js";
 import Empty3DTileContent from "./Empty3DTileContent.js";
 import UrlTemplate3DTilesDataProvider from "./UrlTemplate3DTilesDataProvider.js";
 import VectorGltf3DTileContent from "./VectorGltf3DTileContent.js";
-import buildVectorGltfFromMVT from "./buildVectorGltfFromMVT.js";
-import decodeMVT from "./decodeMVT.js";
 
 /** @import Cesium3DTile from "./Cesium3DTile.js"; */
 /** @import Cesium3DTileset from "./Cesium3DTileset.js"; */
@@ -109,20 +109,27 @@ class MVTDataProvider extends UrlTemplate3DTilesDataProvider {
        * @ignore
        */
       createContent: async (tileset, tile, resource, arrayBuffer) => {
-        const decodedTile = decodeMVT(arrayBuffer);
-        for (const layer of decodedTile.layers) {
-          if (layer.features.length > 0) {
-            tileset._featureLayers._getOrAddByName(layer.name);
-          }
-        }
         const tileCoordinates = parseTileCoordinates(
           resource.getUrlComponent(true),
         );
-        const glb = buildVectorGltfFromMVT(decodedTile, tileCoordinates, {
-          featureIdProperty: featureIdProperty,
-        });
+        // Decoding and building the glTF run in a Web Worker; the payload is not used
+        // after createContent, so it is transferred rather than copied.
+        const { glb, layerNames } =
+          /** @type {{glb: (Uint8Array|undefined), layerNames: string[]}} */ (
+            await getTaskProcessor().scheduleTask(
+              {
+                arrayBuffer: arrayBuffer,
+                tileCoordinates: tileCoordinates,
+                featureIdProperty: featureIdProperty,
+              },
+              [arrayBuffer],
+            )
+          );
+        for (const name of layerNames) {
+          tileset._featureLayers._getOrAddByName(name);
+        }
         if (!defined(glb)) {
-          if (!hasAnyDecodedFeatures(decodedTile)) {
+          if (layerNames.length === 0) {
             return new Empty3DTileContent(tileset, tile);
           }
           throw new RuntimeError(
@@ -157,19 +164,36 @@ function parseTileCoordinates(url) {
 }
 
 /**
- * @param {{layers:Array<{features:Array<*>}>}} decodedTile
- * @returns {boolean}
+ * Workers that decode MVT tiles, shared by all MVTDataProvider instances and created on
+ * first use. Tiles are handed out in turn, so several tiles decode at the same time.
+ *
+ * @type {TaskProcessor[]}
  * @ignore
  */
-function hasAnyDecodedFeatures(decodedTile) {
-  const layers = decodedTile.layers;
-  for (let i = 0; i < layers.length; i++) {
-    if (layers[i].features.length > 0) {
-      return true;
+const taskProcessors = [];
+let nextTaskProcessor = 0;
+
+/**
+ * @returns {TaskProcessor}
+ * @ignore
+ */
+function getTaskProcessor() {
+  if (taskProcessors.length === 0) {
+    const poolSize = MVTDataProvider._maximumDecodingConcurrency;
+    for (let i = 0; i < poolSize; i++) {
+      taskProcessors.push(new TaskProcessor("decodeAndBuildMVT"));
     }
   }
-  return false;
+  const taskProcessor = taskProcessors[nextTaskProcessor];
+  nextTaskProcessor = (nextTaskProcessor + 1) % taskProcessors.length;
+  return taskProcessor;
 }
+
+// Maximum number of workers used to decode MVT tiles.
+MVTDataProvider._maximumDecodingConcurrency = Math.max(
+  1,
+  Math.min(4, FeatureDetection.hardwareConcurrency - 1),
+);
 
 MVTDataProvider._parseTileCoordinates = parseTileCoordinates;
 
